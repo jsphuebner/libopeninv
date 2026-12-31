@@ -51,6 +51,28 @@ static uint32_t GetFlashAddress()
    return FLASH_BASE + flashSize * 1024 - PARAM_BLKNUM * PARAM_BLKSIZE;
 }
 
+static uint32_t parm_page_word(uint32_t idx)
+{
+   uint32_t param = idx >> 1;
+
+   if (param < NUM_PARAMS && param < Param::PARAM_LAST)
+   {
+      if (Param::GetType((Param::PARAM_NUM)param) == Param::TYPE_PARAM)
+      {
+         const Param::Attributes *pAtr = Param::GetAttrib((Param::PARAM_NUM)param);
+         uint32_t flags = (uint32_t)Param::GetFlag((Param::PARAM_NUM)param);
+         uint32_t key = pAtr->id;
+
+         if (idx & 1)
+            return (uint32_t)Param::Get((Param::PARAM_NUM)param);
+         else
+            return (key & 0xFFFF) | (0xFF << 16) | ((flags & 0xFF) << 24);
+      }
+   }
+
+   return 0xFFFFFFFF;
+}
+
 /**
 * Save parameters to flash
 *
@@ -58,31 +80,16 @@ static uint32_t GetFlashAddress()
 */
 uint32_t parm_save()
 {
-   PARAM_PAGE parmPage;
    uint32_t idx;
    uint32_t paramAddress = GetFlashAddress();
    uint32_t check = 0xFFFFFFFF;
    uint32_t* baseAddress = (uint32_t*)paramAddress;
+   uint32_t crc = 0;
 
    for (int i = 0; i < PARAM_WORDS; i++, baseAddress++)
       check &= *baseAddress;
 
    crc_reset();
-   memset32((int*)&parmPage, 0xFFFFFFFF, PARAM_WORDS);
-
-   //Copy parameter values and keys to block structure
-   for (idx = 0; idx < NUM_PARAMS && idx < Param::PARAM_LAST; idx++)
-   {
-      if (Param::GetType((Param::PARAM_NUM)idx) == Param::TYPE_PARAM)
-      {
-         const Param::Attributes *pAtr = Param::GetAttrib((Param::PARAM_NUM)idx);
-         parmPage.data[idx].flags = (uint8_t)Param::GetFlag((Param::PARAM_NUM)idx);
-         parmPage.data[idx].key = pAtr->id;
-         parmPage.data[idx].value = Param::Get((Param::PARAM_NUM)idx);
-      }
-   }
-
-   parmPage.crc = crc_calculate_block(((uint32_t*)&parmPage), (2 * NUM_PARAMS));
    flash_unlock();
 
    if (check != 0xFFFFFFFF)
@@ -90,11 +97,17 @@ uint32_t parm_save()
 
    for (idx = 0; idx < PARAM_WORDS; idx++)
    {
-      uint32_t* pData = ((uint32_t*)&parmPage) + idx;
-      flash_program_word(paramAddress + idx * sizeof(uint32_t), *pData);
+      uint32_t data = parm_page_word(idx);
+
+      if (idx < (2 * NUM_PARAMS))
+         crc = crc_calculate(data);
+      else if (idx == (2 * NUM_PARAMS))
+         data = crc;
+
+      flash_program_word(paramAddress + idx * sizeof(uint32_t), data);
    }
    flash_lock();
-   return parmPage.crc;
+   return crc;
 }
 
 /**
